@@ -47,6 +47,22 @@ utilisé. Les éléments clés se comparent après normalisation des espaces («
 Rédaction assistée par un assistant IA (Claude), puis vérifiée : présence de chaque extrait dans le corpus
 et recalcul de chaque résultat des cas multi-étapes.
 
+## Notation (`eval.py`, `assistant/src/assistant/evaluation.py`)
+
+| Mesure | Règle |
+|---|---|
+| Exactitude | `repondre` : ni abstention ni demande de précision, et tous les éléments clés présents ; `abstention` : réponse commençant par « Je ne sais pas » (ou variante) ; `precision` : réponse commençant par « Précision nécessaire : » |
+| Fausses abstentions | part des cas à réponse où l'assistant dit « Je ne sais pas » |
+| Recall@k | part des sources attendues (fiche + extrait exact) présentes dans les k passages fournis au LLM |
+| Citations valides | cas répondus avec au moins une citation, toutes dans la liste des passages fournis |
+| Citations sur une fiche attendue | part des passages cités venant d'une fiche attendue |
+| Fidélité | (cas documents) tous les éléments clés figurent dans les passages cités |
+| pass^k | cas réussis à chacun des k essais |
+
+Comparaison des éléments clés après normalisation : minuscules, sans accents ni espaces, virgule décimale,
+nombres en lettres courants convertis (« trois années » vaut « 3 années »). Un test vérifie que chaque
+réponse de référence est notée juste.
+
 ## Journal des ajouts
 
 Aucun ajout à ce jour.

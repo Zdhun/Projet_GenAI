@@ -51,6 +51,19 @@ assistant/.venv/bin/python -m assistant ask "plafond du PEA" -l 1    # niveau 1 
 assistant/.venv/bin/python -m pytest assistant                       # tests
 ```
 
+## Évaluation
+
+```bash
+assistant/.venv/bin/python eval/eval.py run --levels 0 1 --trials 1   # ajoute les essais à eval/results.csv
+assistant/.venv/bin/python eval/eval.py report                        # recalcule tous les chiffres -> eval/resultats.md
+```
+
+- `eval/results.csv` : une ligne par essai (niveau × cas × essai), avec date, graine, modèle et commit git.
+- `report` recalcule chaque chiffre du rapport depuis ce fichier, sans rappeler le LLM : exactitude par type de
+  cas, fausses abstentions, recall@k, citations, fidélité, tokens, latence, coût, cas améliorés ou dégradés
+  d'un niveau à l'autre, et la liste des échecs pour l'analyse d'erreurs.
+- Notation automatique, sans juge LLM (`assistant/src/assistant/evaluation.py`, règles dans `eval/README.md`).
+
 ## Le site de démonstration
 
 Le site sert à **montrer** le système (la vidéo), pas à le noter. Deux pages :
