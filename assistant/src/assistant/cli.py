@@ -1,0 +1,119 @@
+"""Ligne de commande.
+
+    python -m assistant corpus                      # télécharge et construit data/corpus/fiches.jsonl
+    python -m assistant index                       # découpe et calcule les embeddings (cache)
+    python -m assistant search "plafond du PEA"     # recherche seule (pas besoin de LLM)
+    python -m assistant ask "plafond du PEA" -l 1   # réponse du niveau 0 ou 1
+    python -m assistant models                      # modèles disponibles chez le fournisseur
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import textwrap
+
+
+def _cmd_corpus(_: argparse.Namespace) -> None:
+    from .config import CORPUS_FILE
+    from .corpus import build_corpus
+
+    fiches = build_corpus()
+    words = sum(len(s["text"].split()) for f in fiches for s in f.sections)
+    print(f"{len(fiches)} fiches, {words} mots -> {CORPUS_FILE}")
+
+
+def _cmd_index(args: argparse.Namespace) -> None:
+    from .rag.retriever import Retriever
+
+    retriever = Retriever.from_corpus()
+    print(f"{len(retriever.chunks)} passages (BM25 prêt)")
+    if not args.no_dense:
+        retriever.dense  # calcule ou recharge les embeddings
+        print(f"Embeddings : {retriever.dense.vectors.shape} ({retriever.settings.embedding_model})")
+
+
+def _cmd_search(args: argparse.Namespace) -> None:
+    from .rag.retriever import Retriever
+
+    retriever = Retriever.from_corpus()
+    for hit in retriever.search(args.query, k=args.k, mode=args.mode):
+        c = hit.chunk
+        print(
+            f"[{hit.rank}] {c.id}  score={hit.score:.4f}  "
+            f"bm25={hit.bm25_rank}  dense={hit.dense_rank}\n"
+            f"    {c.title} — {c.section}"
+        )
+        body = c.text.split("\n", 1)[-1].replace("\n", " ")
+        print(textwrap.indent(textwrap.shorten(body, 260), "    "))
+
+
+def _cmd_ask(args: argparse.Namespace) -> None:
+    from .levels import Level0, Level1
+    from .llm import OpenAICompatibleLLM
+
+    llm = OpenAICompatibleLLM()
+    if args.level == 0:
+        system = Level0(llm)
+    else:
+        from .rag.retriever import Retriever
+
+        system = Level1(llm, Retriever.from_corpus(), k=args.k, mode=args.mode)
+    answer = system.answer(args.question)
+    if args.json:
+        print(json.dumps(answer.to_dict(), ensure_ascii=False, indent=2))
+        return
+    print(answer.text)
+    print()
+    for p in answer.retrieved:
+        mark = "*" if p["id"] in answer.citations else " "
+        print(f" {mark}[{p['rank']}] {p['id']} {p['title']} — {p['section']}")
+    print(
+        f"\nniveau {answer.level} | {answer.model} | "
+        f"{answer.prompt_tokens}+{answer.completion_tokens} tokens | {answer.latency_ms:.0f} ms"
+        + (" | ABSTENTION" if answer.abstained else "")
+        + (" | DEMANDE DE PRÉCISION" if answer.clarification else "")
+    )
+
+
+def _cmd_models(_: argparse.Namespace) -> None:
+    from .llm import OpenAICompatibleLLM
+
+    llm = OpenAICompatibleLLM()
+    for m in sorted(m.id for m in llm.client.models.list()):
+        print(m)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="assistant", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("corpus", help="construire le corpus").set_defaults(func=_cmd_corpus)
+
+    p = sub.add_parser("index", help="découper et indexer")
+    p.add_argument("--no-dense", action="store_true", help="BM25 seulement")
+    p.set_defaults(func=_cmd_index)
+
+    for name, func, help_ in (("search", _cmd_search, "recherche seule"), ("ask", _cmd_ask, "poser une question")):
+        p = sub.add_parser(name, help=help_)
+        p.add_argument("question" if name == "ask" else "query")
+        p.add_argument("-k", type=int, default=5)
+        p.add_argument("--mode", choices=("bm25", "dense", "hybrid"), default="hybrid")
+        if name == "ask":
+            p.add_argument("-l", "--level", type=int, choices=(0, 1), default=1)
+            p.add_argument("--json", action="store_true")
+        p.set_defaults(func=func)
+
+    sub.add_parser("models", help="lister les modèles du fournisseur").set_defaults(func=_cmd_models)
+
+    args = parser.parse_args(argv)
+    try:
+        args.func(args)
+    except RuntimeError as err:
+        sys.exit(f"Erreur : {err}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,19 @@
+# Secrets
+.env
+.env.local
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# Données reconstruites (voir README)
+data/raw/
+data/index/
+
+# Divers
+.DS_Store
+.idea/
+node_modules/
