@@ -1,0 +1,21 @@
+{
+  "description": "Marché pédagogique figé : cours de clôture du 27 novembre 2026, relevés une fois (source du relevé : Yahoo Finance) et figés pour que la démo et l'évaluation de l'agent soient reproductibles. Éligibilité au PEA saisie par l'équipe.",
+  "date_cours": "2026-11-27",
+  "devise": "EUR",
+  "instruments": [
+    {"symbole": "CW8.PA",   "nom": "Amundi MSCI World (ETF)",                 "type": "ETF",    "eligible_pea": true,  "cours": 691.24},
+    {"symbole": "WPEA.PA",  "nom": "iShares MSCI World Swap PEA (ETF)",       "type": "ETF",    "eligible_pea": true,  "cours": 6.968},
+    {"symbole": "ESE.PA",   "nom": "BNP Paribas Easy S&P 500 (ETF)",          "type": "ETF",    "eligible_pea": true,  "cours": 33.7725},
+    {"symbole": "PUST.PA",  "nom": "Amundi PEA Nasdaq-100 (ETF)",             "type": "ETF",    "eligible_pea": true,  "cours": 97.45},
+    {"symbole": "PAEEM.PA", "nom": "Amundi PEA Émergents (ETF)",              "type": "ETF",    "eligible_pea": true,  "cours": 32.915},
+    {"symbole": "C40.PA",   "nom": "Amundi CAC 40 (ETF)",                     "type": "ETF",    "eligible_pea": true,  "cours": 143.74},
+    {"symbole": "EUNL.DE",  "nom": "iShares Core MSCI World (ETF, Xetra)",    "type": "ETF",    "eligible_pea": false, "cours": 127.2},
+    {"symbole": "AI.PA",    "nom": "Air Liquide",                             "type": "Action", "eligible_pea": true,  "cours": 191.96},
+    {"symbole": "AIR.PA",   "nom": "Airbus",                                  "type": "Action", "eligible_pea": true,  "cours": 195.72},
+    {"symbole": "MC.PA",    "nom": "LVMH",                                    "type": "Action", "eligible_pea": true,  "cours": 400.95},
+    {"symbole": "OR.PA",    "nom": "L'Oréal",                                 "type": "Action", "eligible_pea": true,  "cours": 443.8},
+    {"symbole": "SAN.PA",   "nom": "Sanofi",                                  "type": "Action", "eligible_pea": true,  "cours": 97.65},
+    {"symbole": "SU.PA",    "nom": "Schneider Electric",                      "type": "Action", "eligible_pea": true,  "cours": 220.2},
+    {"symbole": "TTE.PA",   "nom": "TotalEnergies",                           "type": "Action", "eligible_pea": true,  "cours": 78.56}
+  ]
+}

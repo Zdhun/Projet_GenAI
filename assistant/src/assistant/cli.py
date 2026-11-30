@@ -5,6 +5,7 @@
     python -m assistant search "plafond du PEA"     # recherche seule (pas besoin de LLM)
     python -m assistant ask "plafond du PEA" -l 1   # réponse du niveau 0 ou 1
     python -m assistant models                      # modèles disponibles chez le fournisseur
+    python -m assistant serve                       # API HTTP pour le site (port 8765)
 """
 
 from __future__ import annotations
@@ -85,6 +86,12 @@ def _cmd_models(_: argparse.Namespace) -> None:
         print(m)
 
 
+def _cmd_serve(args: argparse.Namespace) -> None:
+    import uvicorn
+
+    uvicorn.run("assistant.api:app", host=args.host, port=args.port)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="assistant", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -107,6 +114,11 @@ def main(argv: list[str] | None = None) -> None:
         p.set_defaults(func=func)
 
     sub.add_parser("models", help="lister les modèles du fournisseur").set_defaults(func=_cmd_models)
+
+    p = sub.add_parser("serve", help="lancer l'API HTTP pour le site")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8765)
+    p.set_defaults(func=_cmd_serve)
 
     args = parser.parse_args(argv)
     try:
