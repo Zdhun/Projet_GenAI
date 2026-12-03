@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from .config import LLMSettings
 
@@ -20,12 +20,19 @@ class LLMResult:
     prompt_tokens: int
     completion_tokens: int
     latency_ms: float
-
+    tool_calls: list[dict] = ()
 
 class ChatModel(Protocol):
-    def chat(self, messages: list[dict]) -> LLMResult: ...
-
-
+    def chat(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
+    ) -> LLMResult:
+        ...
 class OpenAICompatibleLLM:
     """Appelle /chat/completions. Retire temperature/seed si le modèle les refuse."""
 
@@ -41,37 +48,79 @@ class OpenAICompatibleLLM:
         self.client = OpenAI(api_key=self.settings.api_key, base_url=self.settings.base_url)
         self._dropped: set[str] = set()
 
-    def _params(self) -> dict:
-        params: dict = {}
+    def _params(self) -> dict[str, Any]:
+        params: dict[str, Any] = {}
         if self.settings.temperature is not None and "temperature" not in self._dropped:
             params["temperature"] = self.settings.temperature
         if self.settings.seed is not None and "seed" not in self._dropped:
             params["seed"] = self.settings.seed
         return params
 
-    def chat(self, messages: list[dict]) -> LLMResult:
+    def chat(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
+    ) -> LLMResult:
         from openai import BadRequestError
 
+        extra: dict[str, Any] = {}
+        if max_tokens is not None:
+            extra["max_tokens"] = max_tokens
+        if tools:
+            extra["tools"] = tools
+            extra["tool_choice"] = tool_choice if tool_choice is not None else "auto"
+            if "reasoning_effort" not in self._dropped:
+                extra["reasoning_effort"] = "none"
+
         while True:
-            params = self._params()
+            params = {**self._params(), **extra}
+            if temperature is not None and "temperature" not in self._dropped:
+                params["temperature"] = temperature
+
             start = time.perf_counter()
             try:
                 response = self.client.chat.completions.create(
-                    model=self.settings.model, messages=messages, **params
+                    model=self.settings.model,
+                    messages=messages,
+                    **params,
                 )
                 break
             except BadRequestError as err:
-                # Certains modèles refusent temperature ou seed : on retire le paramètre fautif
-                culprit = next((p for p in params if p in str(err)), None)
+                err_str = str(err)
+                culprit = next(
+                    (p for p in ("temperature", "seed", "reasoning_effort") if p in err_str and p not in self._dropped),
+                    None,
+                )
                 if culprit is None:
                     raise
                 self._dropped.add(culprit)
-        latency_ms = (time.perf_counter() - start) * 1000
+                extra.pop(culprit, None)
+
+        latency_ms = (time.perf_counter() - start) * 1000.0
         usage = response.usage
+        msg = response.choices[0].message
+        raw_calls = getattr(msg, "tool_calls", None) or []
+        tool_calls = [
+            {
+                "id": tc.id,
+                "type": getattr(tc, "type", "function"),
+                "function": {
+                    "name": tc.function.name,
+                    "arguments": tc.function.arguments,
+                },
+            }
+            for tc in raw_calls
+        ]
+
         return LLMResult(
-            text=(response.choices[0].message.content or "").strip(),
-            model=response.model,
+            text=(msg.content or "").strip(),
+            model=getattr(response, "model", self.settings.model),
             prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,
             completion_tokens=getattr(usage, "completion_tokens", 0) or 0,
             latency_ms=latency_ms,
+            tool_calls=tool_calls,
         )

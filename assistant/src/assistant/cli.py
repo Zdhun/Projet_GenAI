@@ -51,7 +51,7 @@ def _cmd_search(args: argparse.Namespace) -> None:
 
 
 def _cmd_ask(args: argparse.Namespace) -> None:
-    from .levels import Level0, Level1
+    from .levels import Level0, Level1, Level2, Level3
     from .llm import OpenAICompatibleLLM
 
     llm = OpenAICompatibleLLM()
@@ -60,7 +60,16 @@ def _cmd_ask(args: argparse.Namespace) -> None:
     else:
         from .rag.retriever import Retriever
 
-        system = Level1(llm, Retriever.from_corpus(), k=args.k, mode=args.mode)
+        retriever = Retriever.from_corpus()
+        if args.level == 1:
+            system = Level1(llm, retriever, k=args.k, mode=args.mode)
+        elif args.level == 2:
+            system = Level2(llm, retriever)
+        elif args.level == 3:
+            system = Level3(llm, retriever, k=args.k, mode=args.mode)
+        else:
+            raise ValueError(f"Niveau non supporté : {args.level}")
+
     answer = system.answer(args.question)
     if args.json:
         print(json.dumps(answer.to_dict(), ensure_ascii=False, indent=2))
@@ -109,7 +118,7 @@ def main(argv: list[str] | None = None) -> None:
         p.add_argument("-k", type=int, default=5)
         p.add_argument("--mode", choices=("bm25", "dense", "hybrid"), default="hybrid")
         if name == "ask":
-            p.add_argument("-l", "--level", type=int, choices=(0, 1), default=1)
+            p.add_argument("-l", "--level", type=int, choices=(0, 1,2,3), default=1)
             p.add_argument("--json", action="store_true")
         p.set_defaults(func=func)
 

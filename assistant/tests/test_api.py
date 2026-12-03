@@ -58,5 +58,5 @@ def test_ask_level0_forwards_history(client):
 
 def test_ask_rejects_bad_level_and_empty_question(client):
     http, _ = client
-    assert http.post("/ask", json={"question": "x", "level": 2}).status_code == 422
+    assert http.post("/ask", json={"question": "x", "level": 99}).status_code == 422
     assert http.post("/ask", json={"question": "", "level": 1}).status_code == 422

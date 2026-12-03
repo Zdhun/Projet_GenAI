@@ -1,8 +1,8 @@
 """Évaluation des niveaux sur le jeu de test figé (eval/cases.jsonl).
 
-    python eval/eval.py run --levels 0 1 --trials 1   # interroge les niveaux, ajoute les essais à results.csv
-    python eval/eval.py report                        # recalcule tous les chiffres depuis results.csv
-    python eval/eval.py report --run 20261130-1700    # … pour une campagne donnée (par défaut : la dernière)
+    python eval/eval.py run --levels 0 1 2 3 --trials 1   # interroge les niveaux, ajoute les essais à results.csv
+    python eval/eval.py report                            # recalcule tous les chiffres depuis results.csv
+    python eval/eval.py report --run 20261130-1700        # … pour une campagne donnée (par défaut : la dernière)
 
 `run` ajoute une ligne par essai (niveau × cas × essai) à eval/results.csv, avec la date, la graine,
 le modèle et le commit git : chaque chiffre du rapport est recalculable par `report`, sans rappeler le LLM.
@@ -42,7 +42,12 @@ COLUMNS = [
 ]
 TYPES = [("document", "réponse dans les documents"), ("multi_etapes", "multi-étapes"),
          ("sans_reponse", "sans réponse"), ("ambigu", "ambigus")]
-LEVEL_NAMES = {0: "Niveau 0 · LLM seul", 1: "Niveau 1 · RAG"}
+LEVEL_NAMES = {
+    0: "Niveau 0 · LLM seul",
+    1: "Niveau 1 · RAG",
+    2: "Niveau 2 · Agent outillé",
+    3: "Niveau 3 · Extension ancrage",
+}
 
 
 # --------------------------------------------------------------------------- run
@@ -72,7 +77,7 @@ def _fmt_float(value) -> str:
 
 
 def cmd_run(args: argparse.Namespace) -> None:
-    from assistant.levels import Level0, Level1
+    from assistant.levels import Level0, Level1, Level2, Level3
     from assistant.llm import OpenAICompatibleLLM
     from assistant.rag.retriever import Retriever
 
@@ -82,14 +87,21 @@ def cmd_run(args: argparse.Namespace) -> None:
         cases = [c for c in cases if c["id"] in wanted]
     settings = LLMSettings.from_env()
     llm = OpenAICompatibleLLM(settings)
-    retrieval = RetrievalSettings()
     retriever = Retriever.from_corpus() if any(level >= 1 for level in args.levels) else None
-    systems = {0: Level0(llm)}
-    if retriever:
-        systems[1] = Level1(llm, retriever, k=args.k, mode=args.mode)
-        passage_texts = {c.id: c.text for c in retriever.chunks}
-    else:
-        passage_texts = {}
+    passage_texts = {c.id: c.text for c in retriever.chunks} if retriever else {}
+
+    systems = {}
+    for level in sorted(set(args.levels)):
+        if level == 0:
+            systems[0] = Level0(llm)
+        elif level == 1:
+            systems[1] = Level1(llm, retriever, k=args.k, mode=args.mode)
+        elif level == 2:
+            systems[2] = Level2(llm, retriever)
+        elif level == 3:
+            systems[3] = Level3(llm, retriever, k=args.k, mode=args.mode)
+        else:
+            raise ValueError(f"Niveau non supporté : {level}")
 
     price_in, price_out = _price("LLM_PRICE_INPUT_PER_MTOK"), _price("LLM_PRICE_OUTPUT_PER_MTOK")
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -219,8 +231,12 @@ def build_report(rows: list[dict], run_id: str) -> str:
         f"{statistics.mean(int(r['prompt_tokens'] or 0) for r in rs):.0f} + "
         f"{statistics.mean(int(r['completion_tokens'] or 0) for r in rs):.0f}"))
     row("Latence moyenne / médiane", lambda rs: (
-        lambda v: f"{statistics.mean(v) / 1000:.1f} s / {statistics.median(v) / 1000:.1f} s")(
-        [float(r["latency_ms"]) for r in rs if r["latency_ms"]]))
+            (lambda v: f"{statistics.mean(v) / 1000:.1f} s / {statistics.median(v) / 1000:.1f} s")(
+                [float(r["latency_ms"]) for r in rs if r["latency_ms"]]
+            )
+            if any(r["latency_ms"] for r in rs)
+            else "—"
+        ))
     row("Coût total", lambda rs: (
         lambda v: f"{sum(v):.4f} $" if v else "non renseigné")([float(r["cost_usd"]) for r in rs if r["cost_usd"]]))
     row("Appels en erreur", lambda rs: str(sum(1 for r in rs if r["error"])))
@@ -276,7 +292,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("run", help="interroger les niveaux et enregistrer les essais")
-    p.add_argument("--levels", type=int, nargs="+", default=[0, 1], choices=[0, 1])
+    p.add_argument("--levels", type=int, nargs="+", default=[0, 1], choices=[0, 1, 2, 3])
     p.add_argument("--trials", type=int, default=1, help="essais par cas (3 pour pass^3)")
     p.add_argument("--cases", nargs="*", help="identifiants de cas (par défaut : les 40)")
     p.add_argument("--mode", choices=["bm25", "dense", "hybrid"], default="hybrid")
