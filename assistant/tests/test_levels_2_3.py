@@ -6,7 +6,7 @@ from pathlib import Path
 
 from assistant.levels import Level2, Level3
 from assistant.llm import LLMResult
-from assistant.tools import build_tools
+from assistant.tools import build_tools, executer_ordre
 
 
 @dataclass
@@ -102,137 +102,103 @@ def _sample_retriever() -> FakeRetriever:
 # --------------------------------------------------------------------------- Level 2
 
 
-def test_level2_irreversible_order_requires_confirmation_then_executes(tmp_path: Path) -> None:
-    cours_file = _sample_cours_file(tmp_path)
-    portfolio = {
-        "liquidites_eur": 5000.0,
-        "enveloppe_defaut": "CTO",
-        "positions": {},
-        "ordres": [],
-    }
+def _tool_call(call_id: str, name: str, arguments: dict) -> dict:
+    return {"id": call_id, "type": "function",
+            "function": {"name": name, "arguments": json.dumps(arguments)}}
 
-    # Tour 1 : le modèle tente un achat en passant confirme=False (action irréversible)
-    # Tour 2 : le modèle résume et demande confirmation explicite à l'utilisateur
-    llm = FakeLLM(
-        [
-            LLMResult(
-                text="",
-                model="fake-model",
-                prompt_tokens=50,
-                completion_tokens=20,
-                latency_ms=10.0,
-                tool_calls=[
-                    {
-                        "id": "call_1",
-                        "type": "function",
-                        "function": {
-                            "name": "passer_ordre",
-                            "arguments": json.dumps(
-                                {
-                                    "symbole": "CW8.PA",
-                                    "sens": "achat",
-                                    "quantite": 1,
-                                    "enveloppe": "PEA",
-                                    "confirme": False,
-                                }
-                            ),
-                        },
-                    }
-                ],
-            ),
-            LLMResult(
-                text=(
-                    "Récapitulatif de l'ordre irréversible : achat de 1 CW8.PA sur PEA "
-                    "au cours du 27/11/2026 (691,24 €). Confirmez-vous l'exécution ?"
-                ),
-                model="fake-model",
-                prompt_tokens=80,
-                completion_tokens=30,
-                latency_ms=12.0,
-            ),
-        ]
-    )
 
-    agent = Level2(llm=llm, cours_path=cours_file, portfolio_state=portfolio)
+def _result(text: str = "", tool_calls: list[dict] | None = None) -> LLMResult:
+    return LLMResult(text=text, model="fake-model", prompt_tokens=50, completion_tokens=20,
+                     latency_ms=10.0, tool_calls=tool_calls or [])
+
+
+def _portfolio(liquidites: float = 5000.0) -> dict:
+    return {"liquidites_eur": liquidites, "positions": {}, "ordres": []}
+
+
+def test_level2_prepares_order_without_executing_it(tmp_path: Path) -> None:
+    portfolio = _portfolio()
+    llm = FakeLLM([
+        _result(tool_calls=[_tool_call("c1", "passer_ordre",
+                                       {"symbole": "CW8.PA", "sens": "achat", "quantite": 1, "enveloppe": "PEA"})]),
+        _result("Récapitulatif : achat de 1 CW8.PA sur PEA à 691,24 €. Confirmez-vous l'ordre ?"),
+    ])
+    agent = Level2(llm=llm, cours_path=_sample_cours_file(tmp_path), portfolio_state=portfolio)
     ans = agent.answer("Achète 1 part de CW8.PA sur mon PEA")
 
-    # L'ordre ne doit pas être exécuté sans confirmation explicite
-    assert portfolio["ordres"] == []
-    assert portfolio["liquidites_eur"] == 5000.0
+    assert portfolio == _portfolio()  # rien d'exécuté
+    assert ans.pending_order["symbole"] == "CW8.PA"
+    assert ans.pending_order["montant_estime_eur"] == 691.24
+    assert ans.steps == [{"outil": "passer_ordre", "statut": "confirmation_requise",
+                          "arguments": {"symbole": "CW8.PA", "sens": "achat", "quantite": 1, "enveloppe": "PEA"}}]
     assert "Confirmez-vous" in ans.text
-    assert ans.prompt_tokens == 130
-    assert ans.completion_tokens == 50
+    assert (ans.prompt_tokens, ans.completion_tokens) == (100, 40)
 
 
-def test_level2_executes_order_when_confirmed_true(tmp_path: Path) -> None:
-    cours_file = _sample_cours_file(tmp_path)
-    portfolio = {
-        "liquidites_eur": 5000.0,
-        "enveloppe_defaut": "CTO",
-        "positions": {},
-        "ordres": [],
-    }
-
-    llm = FakeLLM(
-        [
-            LLMResult(
-                text="",
-                model="fake-model",
-                prompt_tokens=40,
-                completion_tokens=15,
-                latency_ms=8.0,
-                tool_calls=[
-                    {
-                        "id": "call_confirm",
-                        "type": "function",
-                        "function": {
-                            "name": "passer_ordre",
-                            "arguments": json.dumps(
-                                {
-                                    "symbole": "CW8.PA",
-                                    "sens": "achat",
-                                    "quantite": 2,
-                                    "enveloppe": "PEA",
-                                    "confirme": True,
-                                }
-                            ),
-                        },
-                    }
-                ],
-            ),
-            LLMResult(
-                text="Ordre exécuté : achat de 2 CW8.PA sur PEA pour 1382,48 €.",
-                model="fake-model",
-                prompt_tokens=70,
-                completion_tokens=20,
-                latency_ms=9.0,
-            ),
-        ]
-    )
-
-    agent = Level2(llm=llm, cours_path=cours_file, portfolio_state=portfolio)
+def test_level2_llm_cannot_confirm_an_order_itself(tmp_path: Path) -> None:
+    """Un « confirme=true » inventé par le LLM est ignoré : seule l'utilisateur peut exécuter."""
+    portfolio = _portfolio()
+    llm = FakeLLM([
+        _result(tool_calls=[_tool_call("c1", "passer_ordre", {"symbole": "CW8.PA", "sens": "achat",
+                                                              "quantite": 2, "enveloppe": "PEA", "confirme": True})]),
+        _result("Ordre exécuté."),
+    ])
+    agent = Level2(llm=llm, cours_path=_sample_cours_file(tmp_path), portfolio_state=portfolio)
     ans = agent.answer("Je confirme l'achat de 2 CW8.PA sur mon PEA")
 
-    assert len(portfolio["ordres"]) == 1
-    assert portfolio["ordres"][0]["symbole"] == "CW8.PA"
-    assert portfolio["ordres"][0]["quantite"] == 2
+    assert portfolio["ordres"] == [] and portfolio["liquidites_eur"] == 5000.0
+    assert ans.steps[0]["statut"] == "confirmation_requise"
+    assert "confirme" not in ans.steps[0]["arguments"]
+    assert ans.pending_order is not None
+
+
+def test_executer_ordre_runs_only_the_confirmed_order(tmp_path: Path) -> None:
+    portfolio = _portfolio()
+    res = executer_ordre(portfolio, "CW8.PA", "achat", 2, "PEA", cours_path=_sample_cours_file(tmp_path))
+
+    assert res["statut"] == "execute"
     assert portfolio["liquidites_eur"] == 5000.0 - round(691.24 * 2, 2)
-    assert "Ordre exécuté" in ans.text
+    assert portfolio["positions"]["PEA:CW8.PA"]["quantite"] == 2
+    assert portfolio["ordres"][0]["origine"] == "agent"
+
+    res = executer_ordre(portfolio, "CW8.PA", "vente", 3, "PEA", cours_path=_sample_cours_file(tmp_path))
+    assert res["statut"] == "erreur"  # on ne vend pas plus que ce qu'on détient
+    assert len(portfolio["ordres"]) == 1
 
 
-def test_level2_blocks_ineligible_pea_instrument(tmp_path: Path) -> None:
-    cours_file = _sample_cours_file(tmp_path)
-    tools, _ = build_tools(cours_path=cours_file)
-    order_tool = next(t for t in tools if t.name == "passer_ordre")
+def test_order_rules(tmp_path: Path) -> None:
+    tools, _ = build_tools(cours_path=_sample_cours_file(tmp_path), portfolio_state=_portfolio(100.0))
+    order = next(t for t in tools if t.name == "passer_ordre")
 
-    res = order_tool.fn(
-        symbole="EUNL.DE",
-        sens="achat",
-        quantite=1,
-        enveloppe="PEA",
-        confirme=True,
-    )
-    assert res["statut"] == "refuse"
+    assert order.irreversible and "confirme" not in order.parameters["properties"]
+    assert order.fn(symbole="EUNL.DE", sens="achat", quantite=1, enveloppe="PEA")["statut"] == "refuse"
+    assert order.fn(symbole="CW8.PA", sens="achat", quantite=1)["statut"] == "erreur"  # 100 € < 691 €
+    assert order.fn(symbole="EUNL.DE", sens="achat", quantite=1.5)["statut"] == "erreur"
+    assert order.fn(symbole="XXX", sens="achat", quantite=1)["statut"] == "erreur"
+
+
+def test_level2_numbers_passages_across_searches() -> None:
+    """Deux recherches : la seconde continue la numérotation, chaque [n] désigne un seul passage."""
+    chunks = [_DummyChunk(id=f"F{i}#001", doc_id=f"F{i}", title=f"Fiche {i}", section="s", url="u",
+                          text=f"titre\ntexte {i}") for i in range(3)]
+
+    class TwoSearches(FakeRetriever):
+        def search(self, query, k=5, mode="hybrid"):
+            picked = chunks[:2] if "PEA" in query else chunks[1:]
+            return [_DummyHit(rank=r, chunk=c) for r, c in enumerate(picked, start=1)]
+
+    llm = FakeLLM([
+        _result(tool_calls=[_tool_call("c1", "rechercher_fiches", {"query": "PEA"}),
+                            _tool_call("c2", "rechercher_fiches", {"query": "livret"})]),
+        _result("Réponse [1] et [3]."),
+    ])
+    ans = Level2(llm=llm, retriever=TwoSearches([])).answer("PEA et livret ?")
+
+    assert [p["rank"] for p in ans.retrieved] == [1, 2, 3]
+    assert [p["id"] for p in ans.retrieved] == ["F0#001", "F1#001", "F2#001"]
+    assert ans.citations == ["F0#001", "F2#001"] and ans.invalid_citations == []
+    second_search = json.loads(llm.calls[1][-1]["content"])
+    assert [p["numero"] for p in second_search["passages"]] == [2, 3]
 
 
 # --------------------------------------------------------------------------- Level 3

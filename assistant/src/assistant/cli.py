@@ -74,8 +74,15 @@ def _cmd_ask(args: argparse.Namespace) -> None:
     if args.json:
         print(json.dumps(answer.to_dict(), ensure_ascii=False, indent=2))
         return
+    for step in answer.steps:
+        args = ", ".join(f"{k}={v!r}" for k, v in step["arguments"].items())
+        print(f"  → {step['outil']}({args}) : {step['statut']}")
+    if answer.steps:
+        print()
     print(answer.text)
     print()
+    if answer.pending_order is not None:
+        _confirm_order(system, answer.pending_order)
     for p in answer.retrieved:
         mark = "*" if p["id"] in answer.citations else " "
         print(f" {mark}[{p['rank']}] {p['id']} {p['title']} — {p['section']}")
@@ -85,6 +92,29 @@ def _cmd_ask(args: argparse.Namespace) -> None:
         + (" | ABSTENTION" if answer.abstained else "")
         + (" | DEMANDE DE PRÉCISION" if answer.clarification else "")
     )
+
+
+def _confirm_order(system, order: dict) -> None:
+    """Niveau 2 : l'ordre préparé par l'agent n'est exécuté que si l'utilisateur tape « o »."""
+    from .tools import executer_ordre, new_portfolio_state
+
+    print(
+        f"Ordre en attente : {order['sens']} de {order['quantite']} {order['symbole']} sur le "
+        f"{order['enveloppe']}, environ {order['montant_estime_eur']} € (cours du {order['date_cours']})."
+    )
+    try:
+        reply = input("Action irréversible. Confirmer l'ordre ? [o/N] ").strip().lower()
+    except EOFError:
+        reply = ""
+    if reply not in ("o", "oui"):
+        print("Ordre annulé : rien n'a été exécuté.\n")
+        return
+    state = system.portfolio_state if system.portfolio_state is not None else new_portfolio_state()
+    result = executer_ordre(state, order["symbole"], order["sens"], order["quantite"], order["enveloppe"])
+    if result["statut"] == "execute":
+        print(f"Ordre exécuté sur le portefeuille fictif (liquidités restantes : {result['liquidites_eur']} €).\n")
+    else:
+        print(f"Ordre non exécuté : {result.get('erreur') or result.get('raison')}\n")
 
 
 def _cmd_models(_: argparse.Namespace) -> None:

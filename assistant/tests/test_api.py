@@ -22,7 +22,9 @@ def client(tmp_path, monkeypatch):
         llm=llm,
         retriever=retriever,
         chunks={c.id: c for c in chunks},
-        system=lambda level, mode, k: Level0(llm) if level == 0 else level1,
+        system=lambda level, mode, k, portfolio=None: Level0(llm) if level == 0 else level1,
+        get_llm=lambda: llm,
+        portfolio_state={"liquidites_eur": 1000.0, "positions": {}, "ordres": []},
     )
     monkeypatch.setattr(api, "state", fake)
     return TestClient(api.create_app(with_state=False)), llm
@@ -60,3 +62,22 @@ def test_ask_rejects_bad_level_and_empty_question(client):
     http, _ = client
     assert http.post("/ask", json={"question": "x", "level": 99}).status_code == 422
     assert http.post("/ask", json={"question": "", "level": 1}).status_code == 422
+
+
+def test_confirmed_order_is_executed_without_calling_the_llm(client):
+    http, llm = client
+    res = http.post("/ask", json={"question": "Je confirme.", "level": 2, "confirmed_order": {
+        "symbole": "PUST.PA", "sens": "achat", "quantite": 2, "enveloppe": "PEA"}})
+    body = res.json()
+    assert res.status_code == 200
+    assert body["executed_order"]["statut"] == "execute"
+    assert body["text"].startswith("Ordre exécuté")
+    assert api.state.portfolio_state["positions"]["PEA:PUST.PA"]["quantite"] == 2
+    assert body["prompt_tokens"] == 0
+
+
+def test_orders_and_portfolio_are_level2_only(client):
+    http, _ = client
+    order = {"symbole": "PUST.PA", "sens": "achat", "quantite": 1}
+    assert http.post("/ask", json={"question": "x", "level": 1, "confirmed_order": order}).status_code == 422
+    assert http.post("/ask", json={"question": "x", "level": 2, "confirmed_order": {**order, "quantite": 0}}).status_code == 422

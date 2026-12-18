@@ -6,8 +6,9 @@
 
 `run` ajoute une ligne par essai (niveau × cas × essai) à eval/results.csv, avec la date, la graine,
 le modèle et le commit git : chaque chiffre du rapport est recalculable par `report`, sans rappeler le LLM.
-Le coût n'est calculé que si les prix par million de tokens sont renseignés dans .env
-(LLM_PRICE_INPUT_PER_MTOK, LLM_PRICE_OUTPUT_PER_MTOK, en dollars).
+Le coût se calcule depuis les tokens enregistrés et les prix par million de tokens, en dollars :
+dans .env (LLM_PRICE_INPUT_PER_MTOK, LLM_PRICE_OUTPUT_PER_MTOK) ou en option de `report`
+(--price-in, --price-out). Les prix peuvent donc être ajoutés après la campagne, sans la relancer.
 """
 
 from __future__ import annotations
@@ -42,6 +43,9 @@ COLUMNS = [
 ]
 TYPES = [("document", "réponse dans les documents"), ("multi_etapes", "multi-étapes"),
          ("sans_reponse", "sans réponse"), ("ambigu", "ambigus")]
+# Chaque niveau est comparé à celui dont il dérive : le niveau 3 étend le niveau 1 (même recherche,
+# même prompt, plus une passe de vérification), pas le niveau 2.
+BASE_LEVEL = {1: 0, 2: 1, 3: 1}
 LEVEL_NAMES = {
     0: "Niveau 0 · LLM seul",
     1: "Niveau 1 · RAG",
@@ -191,7 +195,13 @@ def _case_success(rows: list[dict]) -> dict[str, bool]:
     return {case: all(v) for case, v in by_case.items()}
 
 
-def build_report(rows: list[dict], run_id: str) -> str:
+def _cost(r: dict, prices: tuple[float, float] | None) -> float | None:
+    if prices is not None and r["prompt_tokens"] != "":
+        return (int(r["prompt_tokens"]) * prices[0] + int(r["completion_tokens"] or 0) * prices[1]) / 1_000_000
+    return float(r["cost_usd"]) if r["cost_usd"] else None
+
+
+def build_report(rows: list[dict], run_id: str, prices: tuple[float, float] | None = None) -> str:
     levels = sorted({int(r["level"]) for r in rows})
     by_level = {lvl: [r for r in rows if int(r["level"]) == lvl] for lvl in levels}
     trials = max(int(r["trial"]) for r in rows)
@@ -237,12 +247,25 @@ def build_report(rows: list[dict], run_id: str) -> str:
             if any(r["latency_ms"] for r in rs)
             else "—"
         ))
-    row("Coût total", lambda rs: (
-        lambda v: f"{sum(v):.4f} $" if v else "non renseigné")([float(r["cost_usd"]) for r in rs if r["cost_usd"]]))
+    def cost(rs: list[dict]) -> str:
+        values = [c for c in (_cost(r, prices) for r in rs) if c is not None]
+        if not values:
+            return "non renseigné"
+        return f"{sum(values):.4f} $ ({sum(values) / len(values) * 1000:.3f} $ / 1 000 demandes)"
+
+    row("Coût total" if trials == 1 else f"Coût total ({trials} essais)", cost)
     row("Appels en erreur", lambda rs: str(sum(1 for r in rs if r["error"])))
 
-    # Comparaison cas par cas entre niveaux successifs
-    for a, b in zip(levels, levels[1:]):
+    if prices is not None:
+        lines += ["", f"Prix utilisés pour le coût : {prices[0]} $ (entrée) et {prices[1]} $ (sortie) "
+                      "par million de tokens."]
+    if trials > 1:
+        lines += ["", f"Exactitude et autres taux : sur tous les essais. pass^{trials} et comparaisons cas "
+                      f"par cas : un cas compte comme réussi s'il l'est à ses {trials} essais."]
+
+    # Comparaison cas par cas : chaque niveau contre celui dont il dérive
+    pairs = [(BASE_LEVEL[b], b) for b in levels if BASE_LEVEL.get(b) in levels]
+    for a, b in pairs:
         sa, sb = _case_success(by_level[a]), _case_success(by_level[b])
         common = sorted(set(sa) & set(sb))
         better = [c for c in common if not sa[c] and sb[c]]
@@ -250,7 +273,8 @@ def build_report(rows: list[dict], run_id: str) -> str:
         same = len(common) - len(better) - len(worse)
         lines += [
             "",
-            f"## Cas par cas : niveau {a} → niveau {b}",
+            f"## Cas par cas : niveau {a} → niveau {b}"
+            + (" (le niveau 3 étend le niveau 1)" if (a, b) == (1, 3) else ""),
             "",
             f"- améliorés : {len(better)} ({', '.join(better) or '—'})",
             f"- dégradés : {len(worse)} ({', '.join(worse) or '—'})",
@@ -281,7 +305,10 @@ def cmd_report(args: argparse.Namespace) -> None:
     rows = [r for r in rows if r["run_id"] == run_id]
     if not rows:
         sys.exit(f"Campagne inconnue : {run_id}. Disponibles : {', '.join(run_ids)}")
-    report = build_report(rows, run_id)
+    price_in = args.price_in if args.price_in is not None else _price("LLM_PRICE_INPUT_PER_MTOK")
+    price_out = args.price_out if args.price_out is not None else _price("LLM_PRICE_OUTPUT_PER_MTOK")
+    prices = (price_in, price_out) if price_in is not None and price_out is not None else None
+    report = build_report(rows, run_id, prices)
     REPORT_FILE.write_text(report, encoding="utf-8")
     print(report)
     print(f"(écrit dans {REPORT_FILE})")
@@ -301,6 +328,8 @@ def main() -> None:
 
     p = sub.add_parser("report", help="recalculer les chiffres depuis results.csv")
     p.add_argument("--run", help="identifiant de campagne (par défaut : la dernière)")
+    p.add_argument("--price-in", type=float, help="prix des tokens d'entrée, $ par million")
+    p.add_argument("--price-out", type=float, help="prix des tokens de sortie, $ par million")
     p.set_defaults(func=cmd_report)
 
     args = parser.parse_args()

@@ -1,8 +1,11 @@
-"""Niveaux 0 et 1, derrière une même interface : `answer(question) -> Answer`.
+"""Les quatre niveaux, derrière une même interface : `answer(question) -> Answer`.
 
 Niveau 0 : le LLM seul, avec le prompt système commun, sans documents ni outils.
 Niveau 1 : RAG. Recherche hybride (BM25 + embeddings, fusion RRF), passages numérotés
 dans le message, citations [n], droit de répondre « Je ne sais pas ».
+Niveau 2 : agent outillé (boucle écrite à la main, sans framework). Quatre outils, dont la
+recherche du niveau 1 ; un ordre n'est jamais exécuté par l'agent (voir tools.py).
+Niveau 3 : niveau 1 + une passe de vérification d'ancrage (une seule différence avec le niveau 1).
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ from pathlib import Path
 from .llm import ChatModel
 from .prompts import CLARIFY_PREFIX, level0_messages, level1_messages
 from .rag.retriever import Hit, Retriever
-from .tools import COURS_FILE
+from .tools import COURS_FILE, AgentTool, build_tools
 
 _CITATION = re.compile(r"\[(\d+(?:\s*[,;]\s*\d+)*)\]")
 
@@ -51,6 +54,8 @@ class Answer:
     completion_tokens: int = 0
     latency_ms: float = 0.0          # temps total (recherche + LLM)
     retrieval_ms: float = 0.0
+    steps: list[dict] = field(default_factory=list)  # niveau 2 : appels d'outils, dans l'ordre
+    pending_order: dict | None = None  # niveau 2 : ordre préparé, en attente de confirmation
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -147,7 +152,10 @@ class Level1:
         )
 
 class Level2:
+    """Agent outillé : le LLM choisit les outils (function calling), la boucle les exécute."""
+
     level = 2
+    MAX_STEPS_TEXT = "Nombre maximal d'étapes atteint sans réponse finale."
 
     def __init__(
         self,
@@ -162,10 +170,30 @@ class Level2:
         self.cours_path = cours_path or COURS_FILE
         self.portfolio_state = portfolio_state
         self.max_steps = max_steps
+        if retriever is not None:
+            getattr(retriever, "dense", None)  # charge le modèle d'embeddings avant la 1re demande
+
+    @staticmethod
+    def _call_tool(tool: AgentTool | None, name: str, raw_args: str | None) -> tuple[dict, dict]:
+        """Exécute un appel d'outil du LLM. Les arguments non déclarés (par exemple un
+        « confirme=true » inventé) sont ignorés : le LLM ne peut rien exécuter d'irréversible."""
+        if tool is None:
+            return {}, {"statut": "erreur", "erreur": f"Outil inconnu : {name}"}
+        try:
+            args = json.loads(raw_args or "{}")
+        except json.JSONDecodeError:
+            return {}, {"statut": "erreur", "erreur": "Arguments illisibles (JSON invalide)."}
+        if not isinstance(args, dict):
+            args = {}
+        allowed = tool.parameters.get("properties", {})
+        args = {k: v for k, v in args.items() if k in allowed}
+        try:
+            return args, tool.fn(**args)
+        except (TypeError, ValueError) as err:
+            return args, {"statut": "erreur", "erreur": f"Appel invalide : {err}"}
 
     def answer(self, question: str, history: list[dict] | None = None) -> Answer:
         from .prompts import SYSTEM_PROMPT
-        from .tools import build_tools
 
         tools, hits = build_tools(
             retriever=self.retriever,
@@ -180,10 +208,11 @@ class Level2:
             messages.extend(history)
         messages.append({"role": "user", "content": question})
 
-        prompt_tok = 0
-        comp_tok = 0
+        prompt_tok = comp_tok = 0
         total_ms = 0.0
         final_text = ""
+        steps: list[dict] = []
+        pending_order: dict | None = None
         model_name = getattr(getattr(self.llm, "settings", None), "model", "")
 
         for _ in range(self.max_steps):
@@ -197,29 +226,21 @@ class Level2:
                 final_text = res.text
                 break
 
-            messages.append({
-                "role": "assistant",
-                "content": res.text or None,
-                "tool_calls": res.tool_calls,
-            })
-
+            messages.append({"role": "assistant", "content": res.text or None, "tool_calls": res.tool_calls})
             for tc in res.tool_calls:
                 name = tc["function"]["name"]
-                args = json.loads(tc["function"].get("arguments") or "{}")
-                spec = tool_map.get(name)
-                if spec is None:
-                    payload = {"statut": "erreur", "erreur": f"Outil inconnu : {name}"}
-                else:
-                    # Verrou de sécurité : jamais d'exécution irréversible sans confirme=True explicite
-                    if spec.irreversible and not bool(args.get("confirme", False)):
-                        args = {**args, "confirme": False}
-                    payload = spec.fn(**args)
-
+                args, payload = self._call_tool(tool_map.get(name), name, tc["function"].get("arguments"))
+                steps.append({"outil": name, "arguments": args, "statut": payload.get("statut", "ok")})
+                if payload.get("statut") == "confirmation_requise":
+                    pending_order = payload["ordre"]
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tc["id"],
                     "content": json.dumps(payload, ensure_ascii=False),
                 })
+
+        if not final_text:
+            final_text = self.MAX_STEPS_TEXT
 
         citations, invalid = parse_citations(final_text, hits)
         return Answer(
@@ -249,6 +270,8 @@ class Level2:
             completion_tokens=comp_tok,
             latency_ms=total_ms,
             retrieval_ms=0.0,
+            steps=steps,
+            pending_order=pending_order,
         )
 
 

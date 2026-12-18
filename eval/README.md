@@ -57,7 +57,16 @@ et recalcul de chaque résultat des cas multi-étapes.
 | Citations valides | cas répondus avec au moins une citation, toutes dans la liste des passages fournis |
 | Citations sur une fiche attendue | part des passages cités venant d'une fiche attendue |
 | Fidélité | (cas documents) tous les éléments clés figurent dans les passages cités |
-| pass^k | cas réussis à chacun des k essais |
+| pass^k | cas réussis à chacun des k essais (campagne finale : k = 3) |
+| Tokens, latence, coût | par demande ; au niveau 2, somme de tous les appels de la boucle d'agent. Coût = tokens × prix par million (`.env` ou `report --price-in --price-out`) |
+
+Au niveau 2, le recall@k porte sur l'ensemble des passages trouvés par toutes les recherches de l'agent
+(numérotés [1], [2]… sur toute la demande), pas sur les 5 premiers d'une recherche unique.
+
+Comparaison cas par cas : chaque niveau contre celui dont il dérive, pour ne mesurer qu'un changement à
+la fois — 0 → 1 (ajout de la recherche), 1 → 2 (agent et outils), 1 → 3 (passe de vérification d'ancrage ;
+le niveau 3 étend le niveau 1, pas le niveau 2). Avec plusieurs essais, un cas compte comme réussi s'il
+l'est à tous ses essais.
 
 Comparaison des éléments clés après normalisation : minuscules, sans accents ni espaces, virgule décimale,
 nombres en lettres courants convertis (« trois années » vaut « 3 années »). Un test vérifie que chaque
