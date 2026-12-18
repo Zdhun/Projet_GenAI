@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
+import { getAgentPortfolio } from "@/app/actions/portfolio"
+import { isSupabaseConfigured } from "@/lib/supabase/config"
 
 /**
  * Relais vers l'API Python de l'assistant (python -m assistant serve).
@@ -7,7 +9,20 @@ import { NextRequest, NextResponse } from "next/server"
 const ASSISTANT_API_URL = process.env.ASSISTANT_API_URL ?? "http://127.0.0.1:8765"
 
 export async function POST(request: NextRequest) {
-    const body = await request.text()
+    let body = await request.text()
+
+    // Niveau 2 : l'agent consulte le portefeuille de démo (base Supabase), en lecture seule.
+    // Un ordre qu'il prépare n'est enregistré que par le bouton « Confirmer l'ordre » (confirmAgentOrder).
+    try {
+        const payload = JSON.parse(body)
+        if (payload?.level === 2 && isSupabaseConfigured()) {
+            payload.portfolio = await getAgentPortfolio()
+            body = JSON.stringify(payload)
+        }
+    } catch {
+        // corps illisible ou base arrêtée : l'API Python répondra avec son propre portefeuille fictif
+    }
+
     try {
         const res = await fetch(`${ASSISTANT_API_URL}/ask`, {
             method: "POST",

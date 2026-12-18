@@ -17,15 +17,37 @@ import {
     CircleSlash,
     BookOpen,
     ChevronDown,
+    Wrench,
+    ShieldCheck,
+    X,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { confirmAgentOrder } from "@/app/actions/portfolio"
 
 // ---------------------------------------------------------------------------
 // Types renvoyés par l'API Python (assistant/src/assistant/levels.py -> Answer)
 // ---------------------------------------------------------------------------
 
-type Level = 0 | 1
+type Level = 0 | 1 | 2 | 3
 type Mode = Level | "compare"
+const ALL_LEVELS: Level[] = [0, 1, 2, 3]
+
+interface Step {
+    outil: string
+    arguments: Record<string, unknown>
+    statut: string
+}
+
+interface PendingOrder {
+    symbole: string
+    nom: string
+    sens: "achat" | "vente"
+    quantite: number
+    enveloppe: "PEA" | "CTO"
+    cours_eur: number
+    date_cours: string
+    montant_estime_eur: number
+}
 
 interface Passage {
     rank: number
@@ -50,6 +72,8 @@ interface AssistantMeta {
     completion_tokens: number
     latency_ms: number
     retrieval_ms: number
+    steps?: Step[]
+    pending_order?: PendingOrder | null
 }
 
 interface Message {
@@ -70,14 +94,25 @@ interface Health {
 const LEVELS: { value: Mode; label: string; hint: string }[] = [
     { value: 0, label: "Niveau 0", hint: "LLM seul, sans documents" },
     { value: 1, label: "Niveau 1", hint: "RAG : fiches service-public.fr, citations" },
-    { value: "compare", label: "Comparer", hint: "Même question aux niveaux 0 et 1" },
+    { value: 2, label: "Niveau 2", hint: "Agent : recherches, cours, portefeuille, ordres avec confirmation" },
+    { value: 3, label: "Niveau 3", hint: "RAG + vérification d'ancrage des citations" },
+    { value: "compare", label: "Comparer", hint: "Même question aux quatre niveaux" },
 ]
+
+const LEVEL_BADGES: Record<Level, { label: string; className: string }> = {
+    0: { label: "Niveau 0 · LLM seul", className: "bg-zinc-500/10 border-zinc-500/30 text-zinc-300" },
+    1: { label: "Niveau 1 · RAG", className: "bg-purple-500/15 border-purple-500/40 text-purple-200" },
+    2: { label: "Niveau 2 · Agent", className: "bg-emerald-500/15 border-emerald-500/40 text-emerald-200" },
+    3: { label: "Niveau 3 · RAG vérifié", className: "bg-sky-500/15 border-sky-500/40 text-sky-200" },
+}
 
 const SUGGESTED_QUESTIONS = [
     "Quel est le taux du livret A ?",
     "Quel est le plafond de versement d'un PEA bancaire ?",
     "Comment sont imposés les gains d'une assurance vie après 8 ans ?",
     "Où placer 10 000 € ?",
+    "Quel est le plafond du PEA et celui du livret A ?",
+    "Achète 2 parts de PUST.PA sur mon PEA",
 ]
 
 /** Transforme les « [2] » du texte en liens vers la carte de source correspondante. */
@@ -145,17 +180,110 @@ const markdownComponents: Components = {
 }
 
 function LevelBadge({ level }: { level: Level }) {
+    const badge = LEVEL_BADGES[level]
     return (
-        <span
-            className={cn(
-                "px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border",
-                level === 0
-                    ? "bg-zinc-500/10 border-zinc-500/30 text-zinc-300"
-                    : "bg-purple-500/15 border-purple-500/40 text-purple-200"
-            )}
-        >
-            {level === 0 ? "Niveau 0 · LLM seul" : "Niveau 1 · RAG"}
+        <span className={cn("px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border", badge.className)}>
+            {badge.label}
         </span>
+    )
+}
+
+/** Niveau 2 : les outils appelés par l'agent, dans l'ordre. */
+function Steps({ steps }: { steps: Step[] }) {
+    if (steps.length === 0) return null
+    return (
+        <div className="mb-3 space-y-1">
+            {steps.map((step, i) => (
+                <div key={i} className="flex items-center gap-2 text-[11px] font-mono text-zinc-500">
+                    <Wrench className="w-3 h-3 text-emerald-400 shrink-0" />
+                    <span className="text-emerald-300">{step.outil}</span>
+                    <span className="truncate">
+                        ({Object.entries(step.arguments).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(", ")})
+                    </span>
+                    <span className="text-zinc-600">→ {step.statut}</span>
+                </div>
+            ))}
+        </div>
+    )
+}
+
+const formatEur = (n: number) => n.toLocaleString("fr-FR", { style: "currency", currency: "EUR" })
+
+/**
+ * Ordre préparé par l'agent : rien n'est exécuté tant que l'utilisateur ne clique pas sur
+ * « Confirmer l'ordre ». L'ordre est alors enregistré dans le portefeuille de démo (origine « agent »).
+ */
+function OrderConfirmation({ order }: { order: PendingOrder }) {
+    const [status, setStatus] = useState<"pending" | "running" | "done" | "cancelled" | "error">("pending")
+    const [message, setMessage] = useState("")
+
+    const confirm = async () => {
+        setStatus("running")
+        try {
+            const res = await confirmAgentOrder({
+                envelope: order.enveloppe,
+                symbol: order.symbole,
+                side: order.sens,
+                quantity: order.quantite,
+            })
+            setStatus(res.ok ? "done" : "error")
+            setMessage(res.ok ? res.message : res.error)
+        } catch {
+            // Base Supabase arrêtée : l'API Python exécute l'ordre sur son portefeuille fictif
+            const res = await fetch("/api/assistant", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    question: "Je confirme l'ordre.",
+                    level: 2,
+                    confirmed_order: {
+                        symbole: order.symbole,
+                        sens: order.sens,
+                        quantite: order.quantite,
+                        enveloppe: order.enveloppe,
+                    },
+                }),
+            }).then(r => r.json()).catch(() => null)
+            const ok = res?.executed_order?.statut === "execute"
+            setStatus(ok ? "done" : "error")
+            setMessage(res?.text ?? "L'ordre n'a pas pu être exécuté.")
+        }
+    }
+
+    return (
+        <div className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/[0.06] p-4">
+            <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-amber-200">
+                <ShieldCheck className="w-4 h-4" /> Action irréversible : confirmation requise
+            </div>
+            <p className="mt-2 text-sm text-zinc-200">
+                {order.sens === "achat" ? "Achat" : "Vente"} de <strong>{order.quantite}</strong> × {order.nom} ({order.symbole})
+                sur le <strong>{order.enveloppe}</strong> à {formatEur(order.cours_eur)}, soit{" "}
+                <strong>{formatEur(order.montant_estime_eur)}</strong> (cours du {order.date_cours}).
+            </p>
+            {status === "pending" || status === "running" ? (
+                <div className="mt-3 flex gap-2">
+                    <button
+                        onClick={confirm}
+                        disabled={status === "running"}
+                        className="flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-sm font-bold disabled:opacity-60"
+                    >
+                        {status === "running" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                        Confirmer l&apos;ordre
+                    </button>
+                    <button
+                        onClick={() => setStatus("cancelled")}
+                        disabled={status === "running"}
+                        className="flex items-center gap-2 px-4 py-2 rounded-lg bg-white/5 border border-white/10 text-zinc-300 text-sm hover:bg-white/10"
+                    >
+                        <X className="w-4 h-4" /> Annuler
+                    </button>
+                </div>
+            ) : (
+                <p className={cn("mt-3 text-sm", status === "done" ? "text-emerald-300" : status === "error" ? "text-red-300" : "text-zinc-400")}>
+                    {status === "cancelled" ? "Ordre annulé : rien n'a été exécuté." : message}
+                </p>
+            )}
+        </div>
     )
 }
 
@@ -268,6 +396,8 @@ function MessageBubble({ message, onCopy }: {
                     </div>
                 )}
 
+                {meta?.steps && <Steps steps={meta.steps} />}
+
                 {isUser ? (
                     <p className="text-white leading-relaxed">{message.content}</p>
                 ) : message.isError ? (
@@ -280,13 +410,15 @@ function MessageBubble({ message, onCopy }: {
                     </div>
                 )}
 
+                {meta?.pending_order && <OrderConfirmation order={meta.pending_order} />}
+
                 {meta && <Sources meta={meta} messageId={message.id} />}
 
                 {meta && (
                     <div className="mt-3 text-[10px] text-zinc-600 font-mono">
                         {meta.model} · {meta.prompt_tokens}+{meta.completion_tokens} tokens ·{" "}
                         {(meta.latency_ms / 1000).toFixed(1)} s
-                        {meta.level === 1 && ` (recherche ${meta.retrieval_ms.toFixed(0)} ms)`}
+                        {(meta.level === 1 || meta.level === 3) && ` (recherche ${meta.retrieval_ms.toFixed(0)} ms)`}
                         {meta.invalid_citations.length > 0 && ` · citations hors liste : ${meta.invalid_citations.join(", ")}`}
                     </div>
                 )}
@@ -375,7 +507,7 @@ export default function WorthyPage() {
         setIsLoading(true)
 
         const replies = mode === "compare"
-            ? await Promise.all([askAssistant(question, 0, []), askAssistant(question, 1, [])])
+            ? await Promise.all(ALL_LEVELS.map(level => askAssistant(question, level, [])))
             : [await askAssistant(question, mode, history)]
 
         setMessages(prev => [...prev, ...replies])
@@ -464,7 +596,8 @@ export default function WorthyPage() {
                         <h2 className="text-xl font-bold text-white mb-2">Comprendre l’épargne et les placements</h2>
                         <p className="text-zinc-500 max-w-lg mb-2">
                             Livrets, PEA, assurance vie, PER, épargne salariale et leur fiscalité.
-                            Au niveau 1, chaque réponse cite les fiches officielles de service-public.fr.
+                            Dès le niveau 1, chaque réponse cite les fiches officielles de service-public.fr ;
+                            au niveau 2, l&apos;agent peut aussi consulter les cours et préparer un ordre, que vous seul confirmez.
                         </p>
                         <p className="text-zinc-600 text-xs max-w-lg mb-8">
                             Assistant pédagogique : pas de conseil personnalisé ni de prédiction de marché.
