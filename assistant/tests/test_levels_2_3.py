@@ -204,78 +204,66 @@ def test_level2_numbers_passages_across_searches() -> None:
 # --------------------------------------------------------------------------- Level 3
 
 
-def test_level3_keeps_valid_citation_without_second_pass() -> None:
-    retriever = _sample_retriever()
-    llm = FakeLLM(
-        [
-            LLMResult(
-                text="Le plafond des versements sur un PEA classique est de 150 000 € [1].",
-                model="fake-model",
-                prompt_tokens=100,
-                completion_tokens=25,
-                latency_ms=15.0,
-            )
-        ]
-    )
+class QueryRetriever(FakeRetriever):
+    """Renvoie des passages différents selon la requête (pour la recherche corrective)."""
 
-    lvl3 = Level3(llm=llm, retriever=retriever)
-    ans = lvl3.answer("Quel est le plafond du PEA ?")
+    def __init__(self, by_query: dict[str, list[_DummyChunk]], default: list[_DummyChunk]) -> None:
+        super().__init__([])
+        self.by_query, self.default, self.queries = by_query, default, []
 
-    assert len(llm.calls) == 1
-    assert ans.citations == ["F123#p1"]
-    assert ans.invalid_citations == []
-    assert not ans.abstained
-    assert not ans.clarification
+    def search(self, query, k=5, mode="hybrid"):
+        self.queries.append(query)
+        chunks = self.by_query.get(query, self.default)[:k]
+        return [_DummyHit(rank=r, chunk=c) for r, c in enumerate(chunks, start=1)]
 
 
-def test_level3_triggers_verification_pass_and_abstains_when_ungrounded() -> None:
-    retriever = _sample_retriever()
-    llm = FakeLLM(
-        [
-            # 1re passe : réponse non citée / hors contexte
-            LLMResult(
-                text="Le livret A rapporte 12 % garanti chaque année.",
-                model="fake-model",
-                prompt_tokens=100,
-                completion_tokens=20,
-                latency_ms=12.0,
-            ),
-            # 2e passe : vérification stricte -> abstention
-            LLMResult(
-                text="Je ne sais pas : les passages fournis ne permettent pas d'établir cette information.",
-                model="fake-model",
-                prompt_tokens=140,
-                completion_tokens=18,
-                latency_ms=14.0,
-            ),
-        ]
-    )
-
-    lvl3 = Level3(llm=llm, retriever=retriever)
-    ans = lvl3.answer("Quel est le rendement futur garanti ?")
-
-    assert len(llm.calls) == 2
-    assert ans.abstained is True
-    assert ans.prompt_tokens == 240
-    assert ans.completion_tokens == 38
+def _chunk(i: int, text: str = "texte") -> _DummyChunk:
+    return _DummyChunk(id=f"F{i}#001", doc_id=f"F{i}", title=f"Fiche {i}", section="s", url="u", text=f"titre\n{text}")
 
 
-def test_level3_detects_clarification_prefix() -> None:
-    retriever = _sample_retriever()
-    llm = FakeLLM(
-        [
-            LLMResult(
-                text="Précision nécessaire : souhaitez-vous connaître la fiscalité d'un retrait avant ou après 8 ans ?",
-                model="fake-model",
-                prompt_tokens=90,
-                completion_tokens=22,
-                latency_ms=11.0,
-            )
-        ]
-    )
+def test_level3_behaves_like_level1_when_it_answers() -> None:
+    retriever = QueryRetriever({}, [_chunk(1)])
+    llm = FakeLLM([_result("Le plafond est de 150 000 € [1].")])
+    ans = Level3(llm=llm, retriever=retriever).answer("Quel est le plafond du PEA ?")
 
-    lvl3 = Level3(llm=llm, retriever=retriever)
-    ans = lvl3.answer("Quelle est la fiscalité d'un retrait ?")
+    assert len(llm.calls) == 1 and retriever.queries == ["Quel est le plafond du PEA ?"]
+    assert ans.citations == ["F1#001"] and ans.steps == [] and not ans.abstained
 
-    assert ans.clarification is True
-    assert ans.abstained is False
+
+def test_level3_retries_search_after_abstention() -> None:
+    retriever = QueryRetriever({"plafond LEP": [_chunk(1), _chunk(9, "plafond LEP 10 000 €")]}, [_chunk(1), _chunk(2)])
+    llm = FakeLLM([
+        _result("Je ne sais pas : les passages ne donnent pas le plafond du LEP."),
+        _result("- plafond LEP\n2. Je ne sais pas"),
+        _result("Le plafond du LEP est de 10 000 € [3]."),
+    ])
+    ans = Level3(llm=llm, retriever=retriever).answer("Combien puis-je verser sur un LEP ?")
+
+    assert retriever.queries == ["Combien puis-je verser sur un LEP ?", "plafond LEP"]
+    assert [p["rank"] for p in ans.retrieved] == [1, 2, 3]  # F1 déjà vu, F9 ajouté en [3]
+    assert ans.citations == ["F9#001"] and not ans.abstained
+    assert ans.steps == [{"outil": "recherche_corrective", "arguments": {"requetes": ["plafond LEP"]},
+                          "statut": "1 passage(s) ajouté(s)"}]
+    assert (ans.prompt_tokens, ans.completion_tokens) == (150, 60)
+    assert "Fiche 1" in llm.calls[1][-1]["content"]  # le LLM voit les passages déjà trouvés
+
+
+def test_level3_keeps_abstention_when_nothing_new_is_found() -> None:
+    retriever = QueryRetriever({}, [_chunk(1)])
+    llm = FakeLLM([_result("Je ne sais pas : aucune fiche ne prévoit les cours de demain."),
+                   _result("cours bourse demain")])
+    ans = Level3(llm=llm, retriever=retriever).answer("Le CAC 40 montera-t-il demain ?")
+
+    assert len(llm.calls) == 2  # pas de seconde réponse sans nouveau passage
+    assert ans.abstained and ans.steps[0]["statut"] == "0 passage(s) ajouté(s)"
+
+
+def test_level3_does_not_retry_on_clarification() -> None:
+    llm = FakeLLM([_result("Précision nécessaire : avant ou après 8 ans ?")])
+    ans = Level3(llm=llm, retriever=QueryRetriever({}, [_chunk(1)])).answer("Fiscalité d'un retrait ?")
+    assert ans.clarification and len(llm.calls) == 1
+
+
+def test_level3_parse_queries() -> None:
+    text = "1. plafond LEP\n- « LEP conditions de revenus »\n\nJe ne sais pas\nplafond LEP\nq4\nq5"
+    assert Level3.parse_queries(text) == ["plafond LEP", "LEP conditions de revenus", "q4"]

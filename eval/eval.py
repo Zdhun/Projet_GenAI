@@ -44,13 +44,13 @@ COLUMNS = [
 TYPES = [("document", "réponse dans les documents"), ("multi_etapes", "multi-étapes"),
          ("sans_reponse", "sans réponse"), ("ambigu", "ambigus")]
 # Chaque niveau est comparé à celui dont il dérive : le niveau 3 étend le niveau 1 (même recherche,
-# même prompt, plus une passe de vérification), pas le niveau 2.
+# même prompt, plus une recherche corrective après une abstention), pas le niveau 2.
 BASE_LEVEL = {1: 0, 2: 1, 3: 1}
 LEVEL_NAMES = {
     0: "Niveau 0 · LLM seul",
     1: "Niveau 1 · RAG",
     2: "Niveau 2 · Agent outillé",
-    3: "Niveau 3 · Extension ancrage",
+    3: "Niveau 3 · RAG correctif",
 }
 
 

@@ -51,3 +51,18 @@ def level1_messages(
         *(history or []),
         {"role": "user", "content": content},
     ]
+
+
+def reformulation_messages(question: str, hits: list[Hit]) -> list[dict]:
+    """Niveau 3 : après une abstention, demande au LLM de nouvelles requêtes de recherche."""
+    seen = "\n".join(f"- {h.chunk.title} — {h.chunk.section}" for h in hits) or "- aucun"
+    content = (
+        "Les passages trouvés ne suffisaient pas pour répondre à la question ci-dessous.\n"
+        f"Passages déjà trouvés :\n{seen}\n\n"
+        "Propose de 1 à 3 nouvelles requêtes de recherche dans les fiches service-public.fr pour trouver "
+        "l'information manquante : courtes (mots-clés), une par sous-question si la question en contient "
+        "plusieurs, avec le vocabulaire officiel (nom du produit, du dispositif, de l'impôt). Réponds "
+        "uniquement par les requêtes, une par ligne, sans numéro ni commentaire.\n\n"
+        f"Question : {question}"
+    )
+    return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}]

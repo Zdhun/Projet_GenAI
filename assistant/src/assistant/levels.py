@@ -5,7 +5,7 @@ Niveau 1 : RAG. Recherche hybride (BM25 + embeddings, fusion RRF), passages num�
 dans le message, citations [n], droit de répondre « Je ne sais pas ».
 Niveau 2 : agent outillé (boucle écrite à la main, sans framework). Quatre outils, dont la
 recherche du niveau 1 ; un ordre n'est jamais exécuté par l'agent (voir tools.py).
-Niveau 3 : niveau 1 + une passe de vérification d'ancrage (une seule différence avec le niveau 1).
+Niveau 3 : niveau 1 + recherche corrective après une abstention (une seule différence avec le niveau 1).
 """
 
 from __future__ import annotations
@@ -13,11 +13,11 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from .llm import ChatModel
-from .prompts import CLARIFY_PREFIX, level0_messages, level1_messages
+from .prompts import CLARIFY_PREFIX, level0_messages, level1_messages, reformulation_messages
 from .rag.retriever import Hit, Retriever
 from .tools import COURS_FILE, AgentTool, build_tools
 
@@ -276,9 +276,13 @@ class Level2:
 
 
 class Level3:
-    """Extension Niveau 3 : RAG hybride avec auto-vérification d'ancrage et abstention stricte."""
+    """Niveau 3 : RAG correctif. Le niveau 1, plus une seule chose : quand la réponse est une
+    abstention, le LLM propose des requêtes reformulées, la recherche est relancée et le LLM
+    répond une seconde fois sur les passages réunis (numérotés à la suite des premiers)."""
 
     level = 3
+    MAX_QUERIES = 3
+    MAX_NEW_PASSAGES = 10
 
     def __init__(
         self, llm: ChatModel, retriever: Retriever, k: int = 5, mode: str = "hybrid"
@@ -288,48 +292,57 @@ class Level3:
         self.k = k
         self.mode = mode
         if mode in ("dense", "hybrid"):
-            retriever.dense
+            getattr(retriever, "dense", None)  # charge le modèle d'embeddings avant la 1re demande
+
+    @classmethod
+    def parse_queries(cls, text: str) -> list[str]:
+        queries: list[str] = []
+        for line in text.splitlines():
+            q = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip(" \"'«»*`")
+            if not q or is_abstention(q) or _starts_with(q, CLARIFY_PREFIX) or q in queries:
+                continue
+            queries.append(q[:150])
+        return queries[: cls.MAX_QUERIES]
 
     def answer(self, question: str, history: list[dict] | None = None) -> Answer:
         start = time.perf_counter()
-        hits = self.retriever.search(question, k=self.k, mode=self.mode)
+        hits = list(self.retriever.search(question, k=self.k, mode=self.mode))
         retrieval_ms = (time.perf_counter() - start) * 1000
 
-        base_msgs = level1_messages(question, hits, history)
-        first = self.llm.chat(base_msgs)
-        citations, invalid = parse_citations(first.text, hits)
+        first = self.llm.chat(level1_messages(question, hits, history))
+        text, model_name = first.text, first.model
+        prompt_tok, comp_tok, llm_ms = first.prompt_tokens, first.completion_tokens, first.latency_ms
+        steps: list[dict] = []
 
-        text = first.text
-        prompt_tok = first.prompt_tokens
-        comp_tok = first.completion_tokens
-        llm_ms = first.latency_ms
-        model_name = first.model
+        if is_abstention(text):
+            reform = self.llm.chat(reformulation_messages(question, hits))
+            prompt_tok += reform.prompt_tokens
+            comp_tok += reform.completion_tokens
+            llm_ms += reform.latency_ms
+            queries = self.parse_queries(reform.text)
 
-        # Si la réponse n'est ni une abstention ni une demande de précision mais ne cite aucun passage
-        # valide, on déclenche une passe de vérification d'ancrage.
-        if (
-            not is_abstention(text)
-            and not _starts_with(text, CLARIFY_PREFIX)
-            and (not citations or invalid)
-        ):
-            verify_msgs = base_msgs + [
-                {"role": "assistant", "content": text},
-                {
-                    "role": "user",
-                    "content": (
-                        "Vérifie ta réponse précédente : chaque affirmation doit être appuyée par un "
-                        "numéro de passage [n] valide parmi ceux fournis. Si les passages ne "
-                        "contiennent pas la réponse, réponds « Je ne sais pas »."
-                    ),
-                },
-            ]
-            second = self.llm.chat(verify_msgs)
-            text = second.text
-            prompt_tok += second.prompt_tokens
-            comp_tok += second.completion_tokens
-            llm_ms += second.latency_ms
-            citations, invalid = parse_citations(text, hits)
+            start = time.perf_counter()
+            seen = {h.chunk.id for h in hits}
+            added = 0
+            for q in queries:
+                for h in self.retriever.search(q, k=self.k, mode=self.mode):
+                    if h.chunk.id in seen or added >= self.MAX_NEW_PASSAGES:
+                        continue
+                    seen.add(h.chunk.id)
+                    hits.append(replace(h, rank=len(hits) + 1))
+                    added += 1
+            retrieval_ms += (time.perf_counter() - start) * 1000
+            steps.append({"outil": "recherche_corrective", "arguments": {"requetes": queries},
+                          "statut": f"{added} passage(s) ajouté(s)"})
 
+            if added:
+                second = self.llm.chat(level1_messages(question, hits, history))
+                text = second.text
+                prompt_tok += second.prompt_tokens
+                comp_tok += second.completion_tokens
+                llm_ms += second.latency_ms
+
+        citations, invalid = parse_citations(text, hits)
         return Answer(
             level=3,
             question=question,
@@ -357,4 +370,5 @@ class Level3:
             completion_tokens=comp_tok,
             latency_ms=retrieval_ms + llm_ms,
             retrieval_ms=retrieval_ms,
+            steps=steps,
         )

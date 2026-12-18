@@ -64,7 +64,7 @@ Au niveau 2, le recall@k porte sur l'ensemble des passages trouvés par toutes l
 (numérotés [1], [2]… sur toute la demande), pas sur les 5 premiers d'une recherche unique.
 
 Comparaison cas par cas : chaque niveau contre celui dont il dérive, pour ne mesurer qu'un changement à
-la fois — 0 → 1 (ajout de la recherche), 1 → 2 (agent et outils), 1 → 3 (passe de vérification d'ancrage ;
+la fois — 0 → 1 (ajout de la recherche), 1 → 2 (agent et outils), 1 → 3 (recherche corrective après une abstention ;
 le niveau 3 étend le niveau 1, pas le niveau 2). Avec plusieurs essais, un cas compte comme réussi s'il
 l'est à tous ses essais.
 

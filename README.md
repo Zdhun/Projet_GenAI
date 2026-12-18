@@ -9,7 +9,7 @@ PER, épargne salariale) et leur fiscalité, sans conseil personnalisé ni préd
 | 0 | LLM seul, prompt système commun | fait |
 | 1 | RAG : BM25 + embeddings, fusion RRF, passages numérotés, citations, « Je ne sais pas » | fait |
 | 2 | Agent outillé : 4 outils (recherche du niveau 1, cours, portefeuille, ordre), boucle écrite sans framework, ordre exécuté **seulement après confirmation de l'utilisateur** | fait |
-| 3 | Extension : niveau 1 + passe de vérification d'ancrage des citations (abstention si la réponse n'est pas appuyée) | fait |
+| 3 | Extension, RAG correctif : niveau 1 + nouvelle recherche quand il s'abstient (le LLM reformule la question en 1 à 3 requêtes, puis répond sur les passages réunis) | fait |
 
 Résultats de la dernière campagne : `eval/resultats.md`.
 

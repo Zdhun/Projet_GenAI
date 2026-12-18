@@ -95,7 +95,7 @@ const LEVELS: { value: Mode; label: string; hint: string }[] = [
     { value: 0, label: "Niveau 0", hint: "LLM seul, sans documents" },
     { value: 1, label: "Niveau 1", hint: "RAG : fiches service-public.fr, citations" },
     { value: 2, label: "Niveau 2", hint: "Agent : recherches, cours, portefeuille, ordres avec confirmation" },
-    { value: 3, label: "Niveau 3", hint: "RAG + vérification d'ancrage des citations" },
+    { value: 3, label: "Niveau 3", hint: "RAG correctif : nouvelle recherche quand le niveau 1 s'abstient" },
     { value: "compare", label: "Comparer", hint: "Même question aux quatre niveaux" },
 ]
 
@@ -103,7 +103,7 @@ const LEVEL_BADGES: Record<Level, { label: string; className: string }> = {
     0: { label: "Niveau 0 · LLM seul", className: "bg-zinc-500/10 border-zinc-500/30 text-zinc-300" },
     1: { label: "Niveau 1 · RAG", className: "bg-purple-500/15 border-purple-500/40 text-purple-200" },
     2: { label: "Niveau 2 · Agent", className: "bg-emerald-500/15 border-emerald-500/40 text-emerald-200" },
-    3: { label: "Niveau 3 · RAG vérifié", className: "bg-sky-500/15 border-sky-500/40 text-sky-200" },
+    3: { label: "Niveau 3 · RAG correctif", className: "bg-sky-500/15 border-sky-500/40 text-sky-200" },
 }
 
 const SUGGESTED_QUESTIONS = [
